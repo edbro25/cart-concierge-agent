@@ -1,0 +1,18 @@
+{
+  "name": "cart-concierge-agent",
+  "version": "0.1.0",
+  "description": "Checkout inside a SPAT live image. One agent per purchase, and the sale lands on the ledger.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.10.0"
+  },
+  "exports": {
+    ".": "./src/agent.js",
+    "./retailers": "./src/retailers/index.js",
+    "./spat": "./src/spat.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT"
+}
