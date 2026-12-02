@@ -3,9 +3,9 @@
 Checkout inside a SPAT live image. One agent per purchase, and the sale lands on the ledger.
 
 A viewer reading an article presses **Buy** on a node in a SPAT frame. Instead of being sent to a
-shop, they pick a size, enter their details and pay where they are. At the moment they commit, one
-Concierge is spun up: it places the order with the retailer, reports the sale to SPAT, hands the
-tracking number to the SPAT log, and finishes. It holds nothing afterwards.
+shop, they pick a size and settle up where they are. At the moment they commit, one Concierge is
+spun up: it places the order with the retailer, reports the sale to SPAT, hands the tracking number
+to the SPAT log, and finishes. It holds nothing afterwards.
 
 The outcome that matters is the last one. Everything up to the shop door has always been
 measurable — a view, a tap, a click out. What happened past it was modelled. This closes it: an
@@ -19,14 +19,35 @@ viewer presses Buy
    │   GET /e/<photo>/go/<node>        SPAT mints a ref for this click
    ▼
 Concierge spun up ──► retailer.product(sku)   is it still for sale?
-   │                  retailer.place(order)   the only step that costs money
+   │                  retailer.place(order)   already settled; the shop says what it charged
    │
    │   POST /api/sold                  the sale, under the holder's secret
    ▼
 ledger has it ──► receipt + tracking to the viewer, one line to the log ──► agent gone
 ```
 
-Two side effects, in that order, and the order is the whole design:
+### What it never does
+
+**It never sees payment information, and it never holds or transfers money.** Not a precaution —
+the thing that decides its shape. Three consequences, each enforced in code rather than documented
+and hoped for:
+
+- **It takes no instrument.** Not a card, not a token, not a customer id. The retailer is the
+  merchant of record; the viewer settles with them; the agent is handed an opaque reference saying
+  that happened, carries it to the partner API, and never reads it. An intent carrying a field
+  named like an instrument — `card`, `token`, `pan`, `cvv`, `iban`, a dozen others — is refused by
+  name, anywhere in the intent, before the shop is called.
+- **It performs no arithmetic on money.** The figure that reaches the ledger is the figure the
+  retailer says it charged. An agent that multiplies a quoted price by a quantity is guessing at
+  somebody's revenue, and it is wrong the first time a shop applies tax, shipping, a discount or a
+  partial fulfilment. A shop that will not say has a sale the agent reports as `unreported` rather
+  than inventing a number for it.
+- **It is never in the path of the money.** It orders, it reports, it writes one log line. If it
+  dies mid-purchase nobody is out of pocket, because nothing it held was theirs.
+
+### The order of the two side effects
+
+That order is the whole design:
 
 - **Placing happens first.** You cannot report a sale that has not occurred, and a ledger that
   counts intentions is worth less than one that counts nothing.
@@ -72,24 +93,30 @@ that it has none.
 Three things the contract will not let you get wrong, because each has cost somebody real money:
 
 - **`cents` is minor units.** `2499`, never `24.99`.
-- **`place` returns what was charged**, not what was quoted, with quantity already applied. A shop
-  that answers with a unit price while the agent reports a total under-reports revenue by the
-  basket size.
+- **`place` must say what was charged** — quantity, tax, shipping and discounts already in it. The
+  agent will not fall back to the catalogue price, so a shop that stays quiet has a sale that
+  cannot be reported. That is deliberate: a guessed figure on the ledger is worse than a gap.
 - **`place` throws only when no order exists.** The agent reads any throw as "nothing was bought".
   An adapter that cannot tell a refusal from a timeout should let the call succeed and report, not
   throw — a sale missing from the ledger is worse than one reported twice, which SPAT folds.
 
-## Payment
+## Settlement
 
-**This agent never takes a card, and this repository must never be able to hold one.** It is
-public, it is forked, and a repository that can hold a card number eventually holds one in a log.
-The intent carries a payment-provider token; a `card`, `number` or `pan` field is refused before the
-shop is called.
+The agent is handed an order that is **already paid for**, and told only who took the money:
 
-"Saved for their next checkout" therefore means a **provider customer id** — a Stripe customer with
-a payment method already attached, or the equivalent — stored against the viewer, and useless to
-anybody who steals it. The viewer re-authorises with the provider, not with us. Building that is
-the next stage and is not in this repository yet.
+```js
+settled: { by: 'nfl-shop', reference: 'ord_8f21…' }
+```
+
+Opaque, required, never parsed. Required because an order the agent cannot show was settled is an
+order it has no business placing; opaque because the moment it means something here, this process
+is in the payment path.
+
+"Saved for their next checkout" therefore cannot live in this repository at all. It belongs to
+whoever is the merchant of record: the viewer's details are held by the retailer or by a payment
+provider the viewer deals with directly, and what comes back to SPAT is a reference. There is no
+field here for a stored card, a stored token, or a customer id, and adding one would be a change to
+what this agent is rather than a feature.
 
 ## What SPAT does and does not need to know
 

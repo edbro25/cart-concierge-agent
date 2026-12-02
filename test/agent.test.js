@@ -30,7 +30,8 @@ const buying = {
   size: 'L',
   qty: 1,
   buyer: { email: 'viewer@example.com', name: 'A Viewer' },
-  payment: { token: 'tok_provider_123' },
+  // Who took the money, and their word that they did. Not an instrument: see the top of agent.js.
+  settled: { by: 'example-shop', reference: 'settled_abc123' },
 };
 
 test('one purchase, and the sale is on the ledger', async () => {
@@ -38,8 +39,11 @@ test('one purchase, and the sale is on the ledger', async () => {
   const got = await concierge({ intent: buying, retailer: fakeShop(), spat, log: quiet });
 
   assert.equal(got.ledger, 'counted');
-  assert.equal(got.cents, 12999);
+  // The shop's figure, postage included — not 12999, which is what the catalogue says and what an
+  // agent doing its own arithmetic would have reported.
+  assert.equal(got.cents, 12999 + 599);
   assert.equal(got.currency, 'USD');
+  assert.equal(got.settledBy, 'example-shop');
   assert.equal(got.ref, REF);
   assert.match(got.order, /^EX-\d{6}$/);
   // No tracking yet is the ordinary case, and is said as null rather than left out.
@@ -51,20 +55,39 @@ test('one purchase, and the sale is on the ledger', async () => {
   assert.equal(sent[0].url, 'https://spat.example/api/sold');
   assert.equal(sent[0].ref, REF);
   assert.equal(sent[0].order, got.order);
-  assert.equal(sent[0].cents, 12999);
+  assert.equal(sent[0].cents, 12999 + 599);
   assert.equal(sent[0].currency, 'USD');
   assert.equal(sent[0].auth, `Bearer ${'x'.repeat(32)}`);
 });
 
-test('the quantity is on the sale, not left to whoever reads it', async () => {
-  // A shop that answers with a unit price while the agent reports a total is how a ledger comes
-  // to under-report its own revenue by a factor of the basket size.
+test('the money on the ledger is the shop\u2019s figure and never the agent\u2019s', async () => {
+  // The agent does no arithmetic on money. Proved by giving the shop a figure nothing else could
+  // have produced: not the catalogue price, not the catalogue price times the quantity.
+  const { spat, sent } = spatThatSays({ ok: true, counted: true });
+  const odd = fakeShop({ postage: 1234 });
+  const got = await concierge({ intent: { ...buying, qty: 3 }, retailer: odd, spat, log: quiet });
+
+  assert.equal(got.cents, 12999 * 3 + 1234);
+  assert.equal(sent[0].cents, 12999 * 3 + 1234);
+  assert.notEqual(got.cents, 12999);
+  assert.notEqual(got.cents, 12999 * 3, 'the agent worked the price out for itself');
+});
+
+test('a shop that will not say what it charged has a sale that cannot be reported', async () => {
+  // The alternative is to fall back to the catalogue price, which is the agent guessing at
+  // somebody's revenue. It refuses, keeps the order, and says why.
   const { spat, sent } = spatThatSays({ ok: true, counted: true });
   const got = await concierge({
-    intent: { ...buying, qty: 3 }, retailer: fakeShop(), spat, log: quiet,
+    intent: buying, retailer: fakeShop({ silent: true }), spat, log: quiet,
   });
-  assert.equal(got.cents, 12999 * 3);
-  assert.equal(sent[0].cents, 12999 * 3);
+
+  assert.equal(got.ledger, 'unreported');
+  assert.match(got.why, /did not say what it charged/);
+  assert.equal(got.cents, null);
+  assert.equal(got.currency, null);
+  // The order still happened and is still named. It is a reconciliation problem, not a lost sale.
+  assert.match(got.order, /^EX-\d{6}$/);
+  assert.equal(sent.length, 0, 'a figure the shop never gave was reported anyway');
 });
 
 test('a sale SPAT has already counted is a success, not a problem', async () => {
@@ -85,7 +108,7 @@ test('a placed order whose report fails is kept, named, and can be said again', 
   // Everything needed to report it again, so nothing has to be reconstructed from a log.
   assert.equal(got.ref, REF);
   assert.match(got.order, /^EX-\d{6}$/);
-  assert.equal(got.cents, 12999);
+  assert.equal(got.cents, 12999 + 599);
   assert.equal(got.currency, 'USD');
 
   // And said again, once SPAT is back. Safe because SPAT counts one order reference once.
@@ -158,23 +181,67 @@ test('a purchase is refused before it starts when it is missing what it needs', 
   await no({ ...buying, qty: 1.5 });
   await no({ ...buying, qty: 999 });
   await no({ ...buying, buyer: { email: 'not-an-address' } });
-  await no({ ...buying, payment: {} });
+  // An order nobody will say was settled is an order this agent has no business placing.
+  await no({ ...buying, settled: undefined });
+  await no({ ...buying, settled: { by: 'example-shop' } });
+  await no({ ...buying, settled: { reference: 'settled_abc123' } });
+  await no({ ...buying, settled: { by: 'example-shop', reference: 'x'.repeat(201) } });
 });
 
-test('a card never gets as far as the shop', async () => {
-  // Said out loud because this repository is public and somebody will try it. Storing a viewer's
-  // details for next time means storing the provider's customer id, not this.
-  const { spat } = spatThatSays({ ok: true, counted: true });
-  for (const payment of [
-    { token: 't', card: '4242424242424242' },
-    { token: 't', number: '4242424242424242' },
-    { token: 't', pan: '4242424242424242' },
-  ]) {
+test('nothing that looks like an instrument gets as far as the shop', async () => {
+  // This agent never sees payment information and never holds or transfers money. Enforced by
+  // name, over the whole intent, because the point of a public forkable repository is that
+  // somebody will try it and the process should be unable to accept it.
+  const { spat, sent } = spatThatSays({ ok: true, counted: true });
+  let placed = 0;
+  const watched = { ...fakeShop(), place: async (o) => { placed += 1; return fakeShop().place(o); } };
+
+  const tries = [
+    { card: '4242424242424242' },
+    { cardNumber: '4242424242424242' },
+    { number: '4242424242424242' },
+    { pan: '4242424242424242' },
+    { cvv: '123' },
+    { cvc: '123' },
+    { exp: '12/29' },
+    { expiry: '12/29' },
+    { token: 'tok_live_abc' },
+    { payment: { token: 'tok_live_abc' } },
+    { paymentMethod: 'pm_abc' },
+    { account: '12345678' },
+    { iban: 'GB33BUKB20201555555555' },
+    { routing: '021000021' },
+    { sortCode: '20-20-15' },
+  ];
+  for (const extra of tries) {
     await assert.rejects(
-      () => concierge({ intent: { ...buying, payment }, retailer: fakeShop(), spat, log: quiet }),
-      (e) => e instanceof IntentError && /never takes a card/.test(e.message),
+      () => concierge({ intent: { ...buying, ...extra }, retailer: watched, spat, log: quiet }),
+      (e) => e instanceof IntentError && /never sees payment information/.test(e.message),
+      `${Object.keys(extra)[0]} was allowed through`,
     );
   }
+  // And smuggled one level down, where the agent was not looking for it.
+  for (const extra of [
+    { buyer: { email: 'viewer@example.com', card: '4242424242424242' } },
+    { settled: { by: 's', reference: 'r', token: 'tok_live_abc' } },
+  ]) {
+    await assert.rejects(
+      () => concierge({ intent: { ...buying, ...extra }, retailer: watched, spat, log: quiet }),
+      (e) => e instanceof IntentError && /never sees payment information/.test(e.message),
+    );
+  }
+  assert.equal(placed, 0, 'an order carrying an instrument reached the shop');
+  assert.equal(sent.length, 0);
+});
+
+test('the field it refuses is named, so a caller can fix it', async () => {
+  const { spat } = spatThatSays({ ok: true, counted: true });
+  await assert.rejects(
+    () => concierge({
+      intent: { ...buying, pan: '4242424242424242' }, retailer: fakeShop(), spat, log: quiet,
+    }),
+    (e) => /\u2018pan\u2019/.test(e.message),
+  );
 });
 
 test('a half-written adapter is caught when it is wired up, not in front of a viewer', () => {

@@ -20,10 +20,15 @@
  *   than from a failed charge. Null is an ordinary answer, not an error.
  *
  * @property {(order: Order) => Promise<Placed>} place
- *   Place it. Throws to refuse — the agent treats any throw as "no order exists", which is the
- *   only safe reading. An adapter that throws after the shop has in fact taken the order will
- *   produce a sale missing from the ledger, so an adapter that cannot tell the difference should
- *   let the call fail open and report rather than throw.
+ *   Place it. The order is already settled — the viewer paid whoever is selling, and `order.settled`
+ *   is their word for it. Throws to refuse, and the agent treats any throw as "no order exists",
+ *   which is the only safe reading. An adapter that throws after the shop has in fact taken the
+ *   order will produce a sale missing from the ledger, so an adapter that cannot tell the
+ *   difference should let the call succeed and report rather than throw.
+ *
+ *   Must answer `cents` and `currency`: what was actually charged, including whatever the shop did
+ *   about tax, shipping and discounts. The agent performs no arithmetic on money and will not fall
+ *   back to the catalogue price, so a shop that does not say has a sale that cannot be reported.
  */
 
 /**
@@ -41,11 +46,14 @@
  * @property {string} [size]
  * @property {number} qty
  * @property {{ email: string, name?: string, ship?: object }} buyer
- * @property {{ token: string }} payment
- *   A payment-provider token and never a card. Nothing in this repository should ever be able to
- *   hold a card number: it is public, it is forked, and a repository that can hold one eventually
- *   holds one in a log. Storing a viewer's details for next time means storing the provider's
- *   customer id, which is useless to anybody who steals it.
+ * @property {{ by: string, reference: string }} settled
+ *   Who took the money, and their word that they took it. Opaque: the agent carries it to the shop
+ *   and never parses, stores or interprets it.
+ *
+ *   There is no payment field and there is never going to be one. This agent does not see payment
+ *   information and does not hold or transfer money — the retailer is the merchant of record, the
+ *   viewer settles with them, and the agent is handed a reference afterwards. An intent carrying a
+ *   field named like an instrument is refused by name before this adapter is called.
  * @property {string} ref
  *   The SPAT click this order came from. Passed to the shop so that the shop's own records and
  *   the ledger can be reconciled by hand later if they ever disagree.
@@ -55,6 +63,7 @@
  * @typedef {object} Placed
  * @property {string} order       The shop's reference. What the ledger is keyed on.
  * @property {number} cents       What was actually charged, which is not always what was quoted.
+ *                                Minor units, with quantity, tax and shipping already in it.
  * @property {string} currency
  * @property {string} [tracking]  Handed to the SPAT log if there is one yet. Usually there is not.
  */
